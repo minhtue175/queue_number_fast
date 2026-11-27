@@ -9,6 +9,10 @@ import os
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, parse_qs
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PUBLIC_FILES = {'/': 'index.html', '/index.html': 'index.html',
+                '/logo.jpg': 'logo.jpg', '/bg_watercolor.jpg': 'bg_watercolor.jpg'}
+
 # Load environment variables from .env file if present
 env_file_path = os.path.join(os.path.dirname(__file__), ".env")
 if os.path.exists(env_file_path):
@@ -69,18 +73,33 @@ def get_current_date_key():
     return now.strftime("%Y-%m-%d")
 
 class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=BASE_DIR, **kwargs)
+
+    def end_headers(self):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Frame-Options', 'DENY')
+        super().end_headers()
+
     def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_response(204)
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-Idempotency-Key')
         self.end_headers()
+
+    def do_HEAD(self):
+        public_file = PUBLIC_FILES.get(urlparse(self.path).path)
+        if public_file is None:
+            self.send_error(404)
+            return
+        self.path = '/' + public_file
+        super().do_HEAD()
 
     def send_json(self, status_code, data):
         try:
             self.send_response(status_code)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             self.wfile.write(json.dumps(data, ensure_ascii=False).encode('utf-8'))
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
@@ -186,9 +205,11 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             })
             return
 
-        # Serve static files (index.html by default)
-        if self.path == '/' or self.path == '/index.html' or self.path.startswith('/?'):
-            self.path = '/index.html'
+        public_file = PUBLIC_FILES.get(parsed_url.path)
+        if public_file is None:
+            self.send_json(404, {"success": False, "error": "Không tìm thấy trang"})
+            return
+        self.path = '/' + public_file
         return super().do_GET()
 
     def do_POST(self):
