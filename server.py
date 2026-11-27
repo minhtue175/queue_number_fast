@@ -8,6 +8,8 @@ import uuid
 import os
 import secrets
 import time
+import threading
+from collections import deque
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, parse_qs
 
@@ -31,6 +33,9 @@ SECRET_KEY = os.environ.get("SECRET_KEY", secrets.token_hex(32)).encode('utf-8')
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 ADMIN_SESSION_SECONDS = 8 * 60 * 60
+LOGIN_ATTEMPTS = deque()
+LOGIN_LOCK = threading.Lock()
+MAX_BODY_BYTES = 8192
 VIETNAM_TZ = timezone(timedelta(hours=7))
 
 def get_db():
@@ -94,6 +99,10 @@ def valid_admin_token(token):
         return False
 
 class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(15)
+        super().setup()
+
     def is_admin(self):
         authorization = self.headers.get('Authorization', '')
         return authorization.startswith('Bearer ') and valid_admin_token(authorization[7:])
@@ -236,15 +245,36 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        content_length = int(self.headers.get('Content-Length', 0))
-        body_bytes = self.rfile.read(content_length) if content_length > 0 else b'{}'
+        self.path = urlparse(self.path).path
+        if self.headers.get('Transfer-Encoding'):
+            self.send_json(400, {"success": False, "error": "Không hỗ trợ Transfer-Encoding"})
+            return
+        if self.headers.get_content_type() != 'application/json':
+            self.send_json(415, {"success": False, "error": "Yêu cầu Content-Type: application/json"})
+            return
         try:
-            body = json.loads(body_bytes.decode('utf-8'))
-        except Exception:
-            body = {}
+            content_length = int(self.headers.get('Content-Length', 0))
+            if not 0 < content_length <= MAX_BODY_BYTES:
+                self.send_json(413 if content_length > MAX_BODY_BYTES else 400,
+                               {"success": False, "error": "Kích thước yêu cầu không hợp lệ"})
+                return
+            body = json.loads(self.rfile.read(content_length).decode('utf-8'))
+        except (ValueError, UnicodeDecodeError):
+            self.send_json(400, {"success": False, "error": "JSON không hợp lệ"})
+            return
+        if not isinstance(body, dict):
+            self.send_json(400, {"success": False, "error": "JSON phải là một object"})
+            return
+        for field in ('username', 'password', 'ticket_id', 'checksum', 'idempotency_key'):
+            if field in body and (not isinstance(body[field], str) or len(body[field]) > 256):
+                self.send_json(400, {"success": False, "error": f"{field} không hợp lệ"})
+                return
 
         if self.path == '/api/queue/issue':
             idempotency_key = body.get('idempotency_key') or self.headers.get('X-Idempotency-Key')
+            if not idempotency_key or len(idempotency_key) > 128:
+                self.send_json(400, {"success": False, "error": "Cần idempotency_key dài tối đa 128 ký tự"})
+                return
             date_key = get_current_date_key()
 
             conn = get_db()
@@ -352,9 +382,14 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_json(404, {"success": False, "error": "Không tìm thấy vé"})
                     return
 
+                if not hmac.compare_digest(body.get('checksum', '').encode(), ticket['checksum'].encode()):
+                    conn.close()
+                    self.send_json(403, {"success": False, "error": "Mã xác thực vé không hợp lệ"})
+                    return
+
                 if ticket['status'] == 'COMPLETED':
                     conn.close()
-                    self.send_json(400, {"success": False, "error": "Vé này đã hoàn tất dịch vụ rồi"})
+                    self.send_json(200, {"success": True, "ticket_id": ticket_id, "status": "COMPLETED"})
                     return
 
                 # Strict FIFO check: Cannot complete if any previous ticket for today is still ISSUED
@@ -395,6 +430,16 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif self.path == '/api/admin/login':
+            with LOGIN_LOCK:
+                now = time.monotonic()
+                while LOGIN_ATTEMPTS and now - LOGIN_ATTEMPTS[0] >= 60:
+                    LOGIN_ATTEMPTS.popleft()
+                limited = len(LOGIN_ATTEMPTS) >= 10
+                if not limited:
+                    LOGIN_ATTEMPTS.append(now)
+            if limited:
+                self.send_json(429, {"success": False, "error": "Quá nhiều lần đăng nhập, thử lại sau 1 phút"})
+                return
             username = body.get('username', '').strip()
             password = body.get('password', '')
             if not ADMIN_USERNAME or not ADMIN_PASSWORD:
@@ -432,6 +477,10 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "UPDATE tickets SET status = 'COMPLETED', completed_at = ? WHERE ticket_id = ?",
                     (completed_at, ticket_id)
                 )
+                if cursor.rowcount == 0:
+                    conn.close()
+                    self.send_json(404, {"success": False, "error": "Không tìm thấy vé"})
+                    return
                 conn.commit()
                 conn.close()
                 self.send_json(200, {"success": True, "message": "Đã hoàn tất vé từ quyền Admin"})

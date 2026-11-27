@@ -1105,7 +1105,7 @@
                 const response = await fetch('/api/queue/complete', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ticket_id: currentTicket.ticket_id })
+                    body: JSON.stringify({ ticket_id: currentTicket.ticket_id, checksum: currentTicket.checksum })
                 });
 
                 const data = await response.json();

@@ -11,6 +11,7 @@ import server
 
 class ServerTests(unittest.TestCase):
     def setUp(self):
+        server.LOGIN_ATTEMPTS.clear()
         self.temp = tempfile.TemporaryDirectory()
         self.settings = patch.multiple(server, ADMIN_USERNAME="test-admin", ADMIN_PASSWORD="test-password")
         self.settings.start()
@@ -43,7 +44,8 @@ class ServerTests(unittest.TestCase):
         return result
 
     def api(self, path, body=None, headers=None):
-        status, _, data = self.request(path, "POST" if body is not None else "GET", body, headers)
+        status, _, data = self.request(path, "POST" if body is not None else "GET", body,
+                                       {"Content-Type": "application/json", **(headers or {})})
         return status, json.loads(data)
 
     def admin_headers(self):
@@ -64,6 +66,32 @@ class ServerTests(unittest.TestCase):
     def test_admin_disabled_without_configuration(self):
         with patch.object(server, 'ADMIN_PASSWORD', ''):
             self.assertEqual(self.api('/api/admin/login', {"username": "a", "password": "b"})[0], 503)
+
+    def test_invalid_requests_do_not_issue_tickets(self):
+        for body in [b'{', b'[]', b'null', {"idempotency_key": []}, {}, {"idempotency_key": "x" * 129}]:
+            self.assertEqual(self.api('/api/queue/issue', body)[0], 400)
+        self.assertEqual(self.request('/api/queue/issue', 'POST', b'{}')[0], 415)
+        for length, expected in [('no', 400), ('-1', 400), ('8193', 413)]:
+            self.assertEqual(self.request('/api/queue/issue', 'POST', b'{}', {
+                'Content-Type': 'application/json', 'Content-Length': length
+            })[0], expected)
+        self.assertEqual(self.api('/api/queue/status')[1]['latest_issued_number'], 0)
+
+    def test_completion_requires_ticket_proof(self):
+        _, data = self.api('/api/queue/issue', {"idempotency_key": "proof-test"})
+        ticket = data['ticket']
+        self.assertEqual(self.api('/api/queue/complete', {"ticket_id": ticket['ticket_id']})[0], 403)
+        proof = {"ticket_id": ticket['ticket_id'], "checksum": ticket['checksum']}
+        self.assertEqual(self.api('/api/queue/complete', proof)[0], 200)
+        self.assertEqual(self.api('/api/queue/complete', proof)[0], 200)
+        self.assertEqual(self.api('/api/admin/complete', {"ticket_id": "missing"}, self.admin_headers())[0], 404)
+
+    def test_login_attempts_are_limited(self):
+        for _ in range(10):
+            self.assertEqual(self.api('/api/admin/login', {"username": "a", "password": "b"})[0], 401)
+        self.assertEqual(self.api('/api/admin/login', {"username": "a", "password": "b"})[0], 429)
+        with patch.object(server.time, 'monotonic', return_value=server.time.monotonic() + 61):
+            self.assertEqual(self.api('/api/admin/login', {"username": "a", "password": "b"})[0], 401)
 
     def test_public_assets_and_private_files(self):
         for path in ["/", "/index.html?reload=1", "/logo.jpg", "/bg_watercolor.jpg"]:
