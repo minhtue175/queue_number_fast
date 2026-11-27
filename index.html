@@ -1187,7 +1187,7 @@
         async function handleAdminLogin(e) {
             if (e) e.preventDefault();
             const username = adminUsernameInput.value.trim();
-            const password = adminPasswordInput.value.trim();
+            const password = adminPasswordInput.value;
 
             try {
                 const res = await fetch('/api/admin/login', {
@@ -1221,7 +1221,9 @@
             if (!token) return;
 
             try {
-                const res = await fetch(`/api/admin/tickets?token=${token}`);
+                const res = await fetch('/api/admin/tickets', {
+                    headers: { Authorization: `Bearer ${token}` }
+                });
                 const data = await res.json();
                 if (!data.success) {
                     if (data.error && (data.error.includes('hết hạn') || data.error.includes('đăng nhập'))) {
@@ -1277,8 +1279,8 @@
             try {
                 const res = await fetch('/api/admin/complete', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ticket_id, token })
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                    body: JSON.stringify({ ticket_id })
                 });
                 const data = await res.json();
                 if (data.success) {
@@ -1297,7 +1299,9 @@
             if (!token) return;
 
             try {
-                const res = await fetch(`/api/admin/tickets?token=${token}`);
+                const res = await fetch('/api/admin/tickets', {
+                    headers: { Authorization: `Bearer ${token}` }
+                });
                 const data = await res.json();
                 if (data.success && data.tickets) {
                     const firstIssued = data.tickets.find(t => t.status === 'ISSUED');
@@ -1324,8 +1328,8 @@
             try {
                 const res = await fetch('/api/admin/reset', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ token })
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                    body: JSON.stringify({})
                 });
                 const data = await res.json();
                 if (data.success) {

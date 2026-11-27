@@ -22,7 +22,7 @@ Dự án thiết kế & hiện thực hóa mô hình bốc số thứ tự tự 
 ## 📁 CẤU TRÚC MÃ NGUỒN
 
 - `server.py`: Server Backend Python 3 production-ready (Không cần cài thư viện ngoài, tích hợp sẵn SQLite WAL mode + Atomic Transaction + HMAC SHA-256 + Static Web Server).
-- `server.js`: Mã nguồn Backend tham chiếu cho môi trường Node.js / Express (sử dụng `better-sqlite3`).
+- Backend duy nhất được duy trì là `server.py`; bản Node.js tham chiếu cũ đã được gỡ để tránh chạy nhầm bản thiếu các sửa lỗi bảo mật.
 - `index.html`: Single-page Frontend HTML5/CSS3/JS với giao diện Cute Watercolor Glassmorphism, Canvas Watermark động, Admin Modal và Live Sync Poller.
 - `schema.sql`: Script khởi tạo cơ sở dữ liệu SQLite.
 

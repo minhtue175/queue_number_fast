@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import server
 
@@ -11,6 +12,8 @@ import server
 class ServerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.settings = patch.multiple(server, ADMIN_USERNAME="test-admin", ADMIN_PASSWORD="test-password")
+        self.settings.start()
         self.old_db = server.DB_FILE
         server.DB_FILE = str(Path(self.temp.name) / "queue.db")
         server.init_db()
@@ -26,6 +29,7 @@ class ServerTests(unittest.TestCase):
         self.thread.join()
         server.DB_FILE = self.old_db
         self.temp.cleanup()
+        self.settings.stop()
 
     def request(self, path, method="GET", body=None, headers=None):
         conn = http.client.HTTPConnection(*self.httpd.server_address, timeout=10)
@@ -41,6 +45,25 @@ class ServerTests(unittest.TestCase):
     def api(self, path, body=None, headers=None):
         status, _, data = self.request(path, "POST" if body is not None else "GET", body, headers)
         return status, json.loads(data)
+
+    def admin_headers(self):
+        status, data = self.api('/api/admin/login', {"username": "test-admin", "password": "test-password"})
+        self.assertEqual(status, 200)
+        return {"Authorization": "Bearer " + data["token"]}
+
+    def test_admin_authentication(self):
+        headers = self.admin_headers()
+        self.assertEqual(self.api('/api/admin/tickets', headers=headers)[0], 200)
+        for token in ['', 'admin-session-token-3003', headers['Authorization'] + 'x']:
+            self.assertEqual(self.api('/api/admin/tickets', headers={"Authorization": token})[0], 401)
+        self.assertEqual(self.api('/api/admin/tickets?token=' + headers['Authorization'][7:])[0], 401)
+        self.assertEqual(self.api('/api/admin/reset', {})[0], 401)
+        with patch.object(server.time, 'time', return_value=server.time.time() + server.ADMIN_SESSION_SECONDS + 1):
+            self.assertEqual(self.api('/api/admin/tickets', headers=headers)[0], 401)
+
+    def test_admin_disabled_without_configuration(self):
+        with patch.object(server, 'ADMIN_PASSWORD', ''):
+            self.assertEqual(self.api('/api/admin/login', {"username": "a", "password": "b"})[0], 503)
 
     def test_public_assets_and_private_files(self):
         for path in ["/", "/index.html?reload=1", "/logo.jpg", "/bg_watercolor.jpg"]:

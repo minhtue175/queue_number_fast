@@ -6,6 +6,8 @@ import hashlib
 import hmac
 import uuid
 import os
+import secrets
+import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, parse_qs
 
@@ -21,11 +23,14 @@ if os.path.exists(env_file_path):
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 key, val = line.split("=", 1)
-                os.environ[key.strip()] = val.strip()
+                os.environ.setdefault(key.strip(), val.strip())
 
 PORT = int(os.environ.get("PORT", 8000))
 DB_FILE = "queue.db"
-SECRET_KEY = os.environ.get("SECRET_KEY", "QR_QUEUE_SECRET_KEY_CHANGE_IN_PRODUCTION_2026").encode('utf-8')
+SECRET_KEY = os.environ.get("SECRET_KEY", secrets.token_hex(32)).encode('utf-8')
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+ADMIN_SESSION_SECONDS = 8 * 60 * 60
 VIETNAM_TZ = timezone(timedelta(hours=7))
 
 def get_db():
@@ -72,7 +77,27 @@ def get_current_date_key():
     now = datetime.now(VIETNAM_TZ)
     return now.strftime("%Y-%m-%d")
 
+
+def create_admin_token():
+    payload = f"{int(time.time())}.{secrets.token_hex(16)}"
+    signature = hmac.new(SECRET_KEY, payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def valid_admin_token(token):
+    try:
+        issued_at, nonce, signature = token.split('.')
+        age = time.time() - int(issued_at)
+        expected = hmac.new(SECRET_KEY, f"{issued_at}.{nonce}".encode(), hashlib.sha256).hexdigest()
+        return 0 <= age < ADMIN_SESSION_SECONDS and hmac.compare_digest(signature, expected)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
 class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    def is_admin(self):
+        authorization = self.headers.get('Authorization', '')
+        return authorization.startswith('Bearer ') and valid_admin_token(authorization[7:])
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=BASE_DIR, **kwargs)
 
@@ -160,9 +185,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed_url.path == '/api/admin/tickets':
-            query_params = parse_qs(parsed_url.query)
-            token = query_params.get('token', [''])[0] or self.headers.get('Authorization', '').replace('Bearer ', '')
-            if token != 'admin-session-token-3003':
+            if not self.is_admin():
                 self.send_json(401, {"success": False, "error": "Chưa đăng nhập hoặc phiên làm việc hết hạn"})
                 return
             
@@ -373,11 +396,15 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         elif self.path == '/api/admin/login':
             username = body.get('username', '').strip()
-            password = body.get('password', '').strip()
-            if username == 'thuchanh3003' and password == 'thuchanh30032005':
+            password = body.get('password', '')
+            if not ADMIN_USERNAME or not ADMIN_PASSWORD:
+                self.send_json(503, {"success": False, "error": "Chưa cấu hình tài khoản Admin trên máy chủ"})
+                return
+            if (hmac.compare_digest(username.encode(), ADMIN_USERNAME.encode()) and
+                    hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode())):
                 self.send_json(200, {
                     "success": True,
-                    "token": "admin-session-token-3003",
+                    "token": create_admin_token(),
                     "message": "Đăng nhập Admin thành công!"
                 })
             else:
@@ -388,8 +415,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif self.path == '/api/admin/complete':
-            token = body.get('token') or self.headers.get('Authorization', '').replace('Bearer ', '')
-            if token != 'admin-session-token-3003':
+            if not self.is_admin():
                 self.send_json(401, {"success": False, "error": "Chưa đăng nhập Admin hoặc phiên đã hết hạn"})
                 return
 
@@ -416,8 +442,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif self.path == '/api/admin/reset':
-            token = body.get('token') or self.headers.get('Authorization', '').replace('Bearer ', '')
-            if token != 'admin-session-token-3003':
+            if not self.is_admin():
                 self.send_json(401, {"success": False, "error": "Chưa đăng nhập Admin hoặc phiên đã hết hạn"})
                 return
 
