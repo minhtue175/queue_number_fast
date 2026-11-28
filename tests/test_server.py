@@ -5,8 +5,14 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
 
 import server
+
+
+class QuietHandler(server.QueueHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
 
 
 class ServerTests(unittest.TestCase):
@@ -19,7 +25,7 @@ class ServerTests(unittest.TestCase):
         server.DB_FILE = str(Path(self.temp.name) / "queue.db")
         server.init_db()
         self.httpd = server.http.server.ThreadingHTTPServer(
-            ("127.0.0.1", 0), server.QueueHTTPRequestHandler
+            ("127.0.0.1", 0), QuietHandler
         )
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -93,6 +99,41 @@ class ServerTests(unittest.TestCase):
         with patch.object(server.time, 'monotonic', return_value=server.time.monotonic() + 61):
             self.assertEqual(self.api('/api/admin/login', {"username": "a", "password": "b"})[0], 401)
 
+    def test_parallel_retries_issue_only_one_ticket(self):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: self.api('/api/queue/issue', {"idempotency_key": "same-key"}), range(16)))
+        self.assertTrue(all(status in (200, 201) for status, _ in results))
+        self.assertEqual(len({data['ticket']['ticket_id'] for _, data in results}), 1)
+        self.assertEqual(self.api('/api/queue/status')[1]['latest_issued_number'], 1)
+
+    def test_parallel_clients_get_consecutive_numbers(self):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda i: self.api('/api/queue/issue', {"idempotency_key": f"client-{i}"}), range(24)))
+        self.assertTrue(all(status == 201 for status, _ in results))
+        self.assertEqual(sorted(data['ticket']['ticket_number'] for _, data in results), list(range(1, 25)))
+
+    def test_fifo_and_reset_invalidates_old_ticket_identity(self):
+        first = self.api('/api/queue/issue', {"idempotency_key": "first"})[1]['ticket']
+        second = self.api('/api/queue/issue', {"idempotency_key": "second"})[1]['ticket']
+        proof = lambda t: {key: t[key] for key in ('ticket_id', 'checksum')}
+        self.assertEqual(self.api('/api/queue/complete', proof(second))[0], 400)
+        self.assertEqual(self.api('/api/queue/complete', proof(first))[0], 200)
+        self.assertEqual(self.api('/api/queue/complete', proof(second))[0], 200)
+        self.assertEqual(self.api('/api/admin/reset', {}, self.admin_headers())[0], 200)
+        self.api('/api/queue/issue', {"idempotency_key": "after-reset"})
+        status = self.api(f"/api/queue/status?ticket_id={first['ticket_id']}&ticket_number=1")[1]
+        self.assertEqual(status['my_ticket_status'], 'EXPIRED')
+        self.assertEqual(status['waiting_ahead'], 0)
+
+    def test_same_key_can_be_reused_on_new_day(self):
+        with patch.object(server, 'get_current_date_key', return_value='2026-12-03'):
+            old = self.api('/api/queue/issue', {"idempotency_key": "daily-client"})[1]['ticket']
+        with patch.object(server, 'get_current_date_key', return_value='2026-12-04'):
+            new = self.api('/api/queue/issue', {"idempotency_key": "daily-client"})[1]['ticket']
+            self.assertNotEqual(old['ticket_id'], new['ticket_id'])
+            self.assertEqual(new['ticket_number'], 1)
+            self.assertEqual(self.api('/api/queue/complete', {key: old[key] for key in ('ticket_id', 'checksum')})[0], 410)
+            self.assertEqual(self.api('/api/queue/status?ticket_id=' + old['ticket_id'])[1]['my_ticket_status'], 'EXPIRED')
     def test_public_assets_and_private_files(self):
         for path in ["/", "/index.html?reload=1", "/logo.jpg", "/bg_watercolor.jpg"]:
             with self.subTest(path=path):

@@ -1,5 +1,4 @@
 import http.server
-import socketserver
 import json
 import sqlite3
 import hashlib
@@ -41,12 +40,11 @@ VIETNAM_TZ = timezone(timedelta(hours=7))
 def get_db():
     conn = sqlite3.connect(DB_FILE, timeout=20.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    # Enable WAL mode for high concurrency
-    conn.execute("PRAGMA journal_mode=WAL;")
     return conn
 
 def init_db():
     conn = get_db()
+    conn.execute("PRAGMA journal_mode=WAL;")
     cursor = conn.cursor()
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS daily_counters (
@@ -71,6 +69,8 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_date_key ON tickets(date_key);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_idempotency ON tickets(idempotency_key);")
+    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_daily_number ON tickets(date_key, ticket_number);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_waiting ON tickets(date_key, status, ticket_number);")
     conn.commit()
     conn.close()
 
@@ -148,6 +148,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             
             date_key = get_current_date_key()
             conn = get_db()
+            conn.execute("BEGIN;")
             cursor = conn.cursor()
             cursor.execute("SELECT current_number FROM daily_counters WHERE date_key = ?", (date_key,))
             row = cursor.fetchone()
@@ -159,10 +160,14 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             waiting_ahead = 0
             my_ticket_status = None
             if ticket_id_param:
-                cursor.execute("SELECT status FROM tickets WHERE ticket_id = ?", (ticket_id_param,))
+                cursor.execute("SELECT status, date_key, ticket_number FROM tickets WHERE ticket_id = ?", (ticket_id_param,))
                 t_row = cursor.fetchone()
-                if t_row:
+                if t_row and t_row['date_key'] == date_key:
                     my_ticket_status = t_row['status']
+                    ticket_num_param = str(t_row['ticket_number'])
+                else:
+                    my_ticket_status = 'EXPIRED'
+                    ticket_num_param = None
 
             if ticket_num_param is not None and ticket_num_param != '':
                 try:
@@ -172,7 +177,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         (date_key, t_num)
                     )
                     waiting_ahead = cursor.fetchone()['cnt']
-                    if not my_ticket_status:
+                    if not ticket_id_param:
                         cursor.execute("SELECT status FROM tickets WHERE date_key = ? AND ticket_number = ?", (date_key, t_num))
                         t_row = cursor.fetchone()
                         if t_row:
@@ -279,12 +284,13 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
             conn = get_db()
             try:
-                # 1. Idempotency Check
+                # Check and allocate under the same write lock, including retries.
+                conn.execute("BEGIN IMMEDIATE TRANSACTION;")
                 if idempotency_key:
                     cursor = conn.cursor()
                     cursor.execute("SELECT * FROM tickets WHERE idempotency_key = ?", (idempotency_key,))
                     existing = cursor.fetchone()
-                    if existing:
+                    if existing and existing['date_key'] == date_key:
                         conn.close()
                         self.send_json(200, {
                             "success": True,
@@ -299,9 +305,9 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             }
                         })
                         return
+                    if existing:
+                        cursor.execute("UPDATE tickets SET idempotency_key = NULL WHERE ticket_id = ?", (existing['ticket_id'],))
 
-                # 2. Atomic Transaction Execution
-                conn.execute("BEGIN EXCLUSIVE TRANSACTION;")
                 cursor = conn.cursor()
 
                 # Get or initialize today's counter
@@ -374,6 +380,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
             conn = get_db()
             try:
+                conn.execute("BEGIN IMMEDIATE TRANSACTION;")
                 cursor = conn.cursor()
                 cursor.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,))
                 ticket = cursor.fetchone()
@@ -385,6 +392,11 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if not hmac.compare_digest(body.get('checksum', '').encode(), ticket['checksum'].encode()):
                     conn.close()
                     self.send_json(403, {"success": False, "error": "Mã xác thực vé không hợp lệ"})
+                    return
+
+                if ticket['date_key'] != get_current_date_key():
+                    conn.close()
+                    self.send_json(410, {"success": False, "error": "Vé đã hết hạn"})
                     return
 
                 if ticket['status'] == 'COMPLETED':
@@ -471,11 +483,12 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
             conn = get_db()
             try:
+                conn.execute("BEGIN IMMEDIATE TRANSACTION;")
                 cursor = conn.cursor()
                 completed_at = datetime.now(VIETNAM_TZ).isoformat()
                 cursor.execute(
-                    "UPDATE tickets SET status = 'COMPLETED', completed_at = ? WHERE ticket_id = ?",
-                    (completed_at, ticket_id)
+                    "UPDATE tickets SET status = 'COMPLETED', completed_at = COALESCE(completed_at, ?) WHERE ticket_id = ? AND date_key = ?",
+                    (completed_at, ticket_id, get_current_date_key())
                 )
                 if cursor.rowcount == 0:
                     conn.close()
@@ -498,6 +511,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             date_key = get_current_date_key()
             conn = get_db()
             try:
+                conn.execute("BEGIN IMMEDIATE TRANSACTION;")
                 cursor = conn.cursor()
                 cursor.execute("DELETE FROM tickets WHERE date_key = ?", (date_key,))
                 cursor.execute("UPDATE daily_counters SET current_number = 0, updated_at = CURRENT_TIMESTAMP WHERE date_key = ?", (date_key,))
@@ -515,6 +529,5 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 if __name__ == '__main__':
     init_db()
     print(f"[INFO] Server QR Boc So Thu Tu dang chay tai: http://localhost:{PORT}")
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("", PORT), QueueHTTPRequestHandler) as httpd:
+    with http.server.ThreadingHTTPServer(("", PORT), QueueHTTPRequestHandler) as httpd:
         httpd.serve_forever()

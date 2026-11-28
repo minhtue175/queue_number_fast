@@ -27,3 +27,5 @@ CREATE TABLE IF NOT EXISTS tickets (
 CREATE INDEX IF NOT EXISTS idx_tickets_date_key ON tickets(date_key);
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
 CREATE INDEX IF NOT EXISTS idx_tickets_idempotency ON tickets(idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_daily_number ON tickets(date_key, ticket_number);
+CREATE INDEX IF NOT EXISTS idx_tickets_waiting ON tickets(date_key, status, ticket_number);
