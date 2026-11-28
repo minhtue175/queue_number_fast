@@ -4,3 +4,4 @@ queue.db
 queue.db-wal
 queue.db-shm
 __pycache__/
+artifacts/

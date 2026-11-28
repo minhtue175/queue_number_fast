@@ -633,6 +633,8 @@
                 </h1>
             </div>
 
+            <p id="connectionNotice" class="hidden" role="status" aria-live="polite"
+                style="font-size:0.85rem; line-height:1.5; margin-bottom:12px;"></p>
             <!-- STATE 1: NO TICKET (INITIAL SCREEN) -->
             <div id="noTicketView" class="action-group" style="padding: 10px 0;">
                 <div id="totalWaitingBanner" class="total-waiting-banner" style="display: flex; align-items: center; justify-content: center; gap: 8px;">
@@ -850,7 +852,10 @@
     <script>
         // CONFIG & STATE
         const LOCAL_STORAGE_KEY = 'qr_queue_ticket_v1';
+        const PENDING_KEY = 'queue_pending_key_v1';
         let currentTicket = null;
+        let pendingKey = null;
+        let completingTicket = false;
         let currentWaitingAhead = 0;
         let canvasAnimId = null;
 
@@ -869,14 +874,11 @@
         const totalWaitingCount = document.getElementById('totalWaitingCount');
         const waitingAheadCard = document.getElementById('waitingAheadCard');
         const waitingAheadText = document.getElementById('waitingAheadText');
+        const connectionNotice = document.getElementById('connectionNotice');
 
-        // Helper: Get Today Date Key (YYYY-MM-DD)
-        function getTodayDateKey() {
-            const now = new Date();
-            const year = now.getFullYear();
-            const month = String(now.getMonth() + 1).padStart(2, '0');
-            const day = String(now.getDate()).padStart(2, '0');
-            return `${year}-${month}-${day}`;
+        function showNotice(message) {
+            connectionNotice.textContent = message;
+            connectionNotice.classList.toggle('hidden', !message);
         }
 
         // Helper: Format Created Time (HH:mm, DD/MM/YYYY)
@@ -897,13 +899,24 @@
 
         // Live Queue Status Poller (Fetches waiting count ahead & ticket status)
         async function fetchQueueStatus() {
+            const ticket = currentTicket;
             try {
-                const tNum = (currentTicket && currentTicket.status === 'ISSUED') ? currentTicket.ticket_number : '';
-                const tId = (currentTicket && currentTicket.status === 'ISSUED') ? currentTicket.ticket_id : '';
-                const response = await fetch(`/api/queue/status?ticket_number=${tNum}&ticket_id=${tId}`);
+                const tId = ticket ? ticket.ticket_id : '';
+                const response = await fetch(`/api/queue/status?ticket_id=${encodeURIComponent(tId)}`, {
+                    cache: 'no-store', signal: AbortSignal.timeout(15000)
+                });
                 const data = await response.json();
+                if (!response.ok || !data.success) throw new Error('Không tải được trạng thái');
+                if (ticket !== currentTicket) return;
+                if (connectionNotice.textContent.startsWith('Chưa cập nhật')) showNotice('');
 
                 if (data.success) {
+                    if (ticket && (ticket.date_key !== data.server_date || data.my_ticket_status === 'EXPIRED')) {
+                        clearTicketState();
+                        showNotice('Vé đã hết hạn hoặc hàng chờ đã được reset. Bạn có thể lấy số mới.');
+                        renderState();
+                        return;
+                    }
                     if (totalWaitingCount) {
                         totalWaitingCount.textContent = data.total_waiting || 0;
                     }
@@ -942,6 +955,10 @@
                 }
             } catch (e) {
                 console.error('Lỗi cập nhật trạng thái hàng chờ:', e);
+                if (ticket === currentTicket) {
+                    showNotice('Chưa cập nhật được hàng chờ. Đang thử kết nối lại…');
+                    btnCompleteTicket.disabled = true;
+                }
             }
         }
         setInterval(fetchQueueStatus, 2000);
@@ -993,7 +1010,9 @@
                 const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
                 if (!raw) return null;
                 const ticket = JSON.parse(raw);
-                if (ticket.date_key !== getTodayDateKey()) {
+                if (!ticket || typeof ticket.ticket_id !== 'string' || typeof ticket.checksum !== 'string' ||
+                    typeof ticket.date_key !== 'string' || !Number.isInteger(ticket.ticket_number) ||
+                    ticket.ticket_number < 1 || !['ISSUED', 'COMPLETED'].includes(ticket.status)) {
                     localStorage.removeItem(LOCAL_STORAGE_KEY);
                     return null;
                 }
@@ -1005,17 +1024,25 @@
 
         function saveTicketState(ticket) {
             currentTicket = ticket;
-            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(ticket));
+            try {
+                localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(ticket));
+            } catch {
+                showNotice('Trình duyệt không lưu được vé. Hãy giữ tab này mở để giữ số của bạn.');
+            }
         }
 
         function clearTicketState() {
             currentTicket = null;
-            localStorage.removeItem(LOCAL_STORAGE_KEY);
+            pendingKey = null;
+            try {
+                localStorage.removeItem(LOCAL_STORAGE_KEY);
+                localStorage.removeItem(PENDING_KEY);
+                sessionStorage.removeItem('queue_idempotency_key');
+            } catch { /* Storage may be blocked; in-memory state is still cleared. */ }
         }
 
         // Render UI Based on Ticket State
         function renderState() {
-            currentTicket = loadSavedTicket();
             const adminTriggerWrap = document.querySelector('.admin-trigger-wrap');
 
             if (!currentTicket) {
@@ -1033,6 +1060,7 @@
                 ticketCreatedAtDisplay.textContent = formatCreatedTime(currentTicket.created_at);
 
                 if (currentTicket.status === 'ISSUED') {
+                    btnCompleteTicket.disabled = true;
                     statusBadge.className = 'status-badge status-issued';
                     statusBadge.innerHTML = '● ĐANG CHỜ PHỤC VỤ';
                     btnCompleteTicket.classList.remove('hidden');
@@ -1054,16 +1082,22 @@
 
         // Generate Idempotency Key
         function getIdempotencyKey() {
-            let key = sessionStorage.getItem('queue_idempotency_key');
-            if (!key) {
-                key = 'idemp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
-                sessionStorage.setItem('queue_idempotency_key', key);
+            if (pendingKey) return pendingKey;
+            try {
+                pendingKey = localStorage.getItem(PENDING_KEY) || sessionStorage.getItem('queue_idempotency_key');
+            } catch { /* Fall back to memory when browser storage is blocked. */ }
+            if (!pendingKey) pendingKey = crypto.randomUUID();
+            try {
+                localStorage.setItem(PENDING_KEY, pendingKey);
+            } catch {
+                showNotice('Trình duyệt không lưu được vé. Hãy giữ tab này mở để giữ số của bạn.');
             }
-            return key;
+            return pendingKey;
         }
 
         // API CALL: Issue Ticket
         async function issueTicket() {
+            if (btnIssueTicket.disabled || currentTicket) return;
             btnIssueTicket.disabled = true;
             btnIssueTicket.textContent = 'Đang cấp số thứ tự...';
 
@@ -1072,14 +1106,14 @@
             try {
                 const response = await fetch('/api/queue/issue', {
                     method: 'POST',
+                    signal: AbortSignal.timeout(30000),
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ idempotency_key: idempotencyKey })
                 });
 
                 const data = await response.json();
 
-                if (data.success && data.ticket) {
-                    sessionStorage.removeItem('queue_idempotency_key');
+                if (response.ok && data.success && data.ticket) {
                     saveTicketState(data.ticket);
                     renderState();
                 } else {
@@ -1099,17 +1133,22 @@
 
         // API CALL: Complete Ticket
         async function completeTicket() {
-            if (!currentTicket) return;
+            if (!currentTicket || completingTicket || btnCompleteTicket.disabled) return;
+            const ticket = currentTicket;
+            completingTicket = true;
+            btnCompleteTicket.disabled = true;
 
             try {
                 const response = await fetch('/api/queue/complete', {
                     method: 'POST',
+                    signal: AbortSignal.timeout(15000),
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ticket_id: currentTicket.ticket_id, checksum: currentTicket.checksum })
+                    body: JSON.stringify({ ticket_id: ticket.ticket_id, checksum: ticket.checksum })
                 });
 
                 const data = await response.json();
-                if (data.success || (data.error && data.error.includes('đã hoàn tất'))) {
+                if (ticket !== currentTicket) return;
+                if (response.ok && data.success) {
                     currentTicket.status = 'COMPLETED';
                     saveTicketState(currentTicket);
                     renderState();
@@ -1120,6 +1159,9 @@
             } catch (e) {
                 console.error(e);
                 alert('⚠️ Lỗi kết nối máy chủ. Vui lòng thử lại!');
+            } finally {
+                completingTicket = false;
+                fetchQueueStatus();
             }
         }
 
@@ -1358,6 +1400,7 @@
         btnAdminResetQueue.addEventListener('click', adminResetQueue);
 
         // INIT
+        currentTicket = loadSavedTicket();
         renderState();
     </script>
 </body>
