@@ -3,6 +3,9 @@ import json
 import tempfile
 import threading
 import unittest
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
@@ -62,7 +65,7 @@ class ServerTests(unittest.TestCase):
     def test_admin_authentication(self):
         headers = self.admin_headers()
         self.assertEqual(self.api('/api/admin/tickets', headers=headers)[0], 200)
-        for token in ['', 'admin-session-token-3003', headers['Authorization'] + 'x']:
+        for token in ['', 'admin-session-token-3003', headers['Authorization'] + 'x', 'Bearer ' + '9' * 500 + '.n.sig']:
             self.assertEqual(self.api('/api/admin/tickets', headers={"Authorization": token})[0], 401)
         self.assertEqual(self.api('/api/admin/tickets?token=' + headers['Authorization'][7:])[0], 401)
         self.assertEqual(self.api('/api/admin/reset', {})[0], 401)
@@ -112,6 +115,19 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(all(status == 201 for status, _ in results))
         self.assertEqual(sorted(data['ticket']['ticket_number'] for _, data in results), list(range(1, 25)))
 
+    def test_parallel_reset_and_issue_remain_consistent(self):
+        headers = self.admin_headers()
+        def operation(i):
+            if i % 4 == 0:
+                return self.api('/api/admin/reset', {}, headers)
+            return self.api('/api/queue/issue', {"idempotency_key": f"reset-client-{i}"})
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(operation, range(20)))
+        self.assertTrue(all(status in (200, 201) for status, _ in results))
+        data = self.api('/api/admin/tickets', headers=headers)[1]
+        self.assertEqual(data['latest_number'], data['total_tickets'])
+        self.assertEqual([t['ticket_number'] for t in data['tickets']], list(range(1, data['total_tickets'] + 1)))
+
     def test_fifo_and_reset_invalidates_old_ticket_identity(self):
         first = self.api('/api/queue/issue', {"idempotency_key": "first"})[1]['ticket']
         second = self.api('/api/queue/issue', {"idempotency_key": "second"})[1]['ticket']
@@ -148,6 +164,33 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_health_and_database_failure(self):
+        self.assertEqual(self.api('/healthz')[0], 200)
+        with patch.object(server, 'get_db', side_effect=server.sqlite3.OperationalError('private/path/queue.db')):
+            for path in ['/healthz', '/api/queue/status']:
+                status, data = self.api(path)
+                self.assertEqual(status, 503)
+                self.assertNotIn('private/path', json.dumps(data))
+
+    def test_render_requires_explicit_secrets(self):
+        with patch.dict(server.os.environ, {'RENDER': 'true', 'SECRET_KEY': ''}):
+            with self.assertRaises(RuntimeError):
+                server.validate_config()
+        with patch.dict(server.os.environ, {'RENDER': 'true', 'SECRET_KEY': 's' * 64}):
+            server.validate_config()
+            with patch.object(server, 'ADMIN_PASSWORD', ''):
+                with self.assertRaises(RuntimeError):
+                    server.validate_config()
+
+    def test_database_path_from_environment(self):
+        database = str(Path(self.temp.name) / 'nested' / 'custom.db')
+        result = subprocess.run(
+            [sys.executable, '-B', '-c', 'import server; server.init_db(); print(server.DB_FILE)'],
+            env={**os.environ, 'DB_FILE': database}, capture_output=True, text=True, check=True
+        )
+        self.assertEqual(result.stdout.strip(), database)
+        self.assertTrue(Path(database).is_file())
 
 
 if __name__ == "__main__":

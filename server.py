@@ -27,7 +27,7 @@ if os.path.exists(env_file_path):
                 os.environ.setdefault(key.strip(), val.strip())
 
 PORT = int(os.environ.get("PORT", 8000))
-DB_FILE = "queue.db"
+DB_FILE = os.path.abspath(os.environ.get("DB_FILE", os.path.join(BASE_DIR, "queue.db")))
 SECRET_KEY = os.environ.get("SECRET_KEY", secrets.token_hex(32)).encode('utf-8')
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
@@ -43,6 +43,7 @@ def get_db():
     return conn
 
 def init_db():
+    os.makedirs(os.path.dirname(os.path.abspath(DB_FILE)), exist_ok=True)
     conn = get_db()
     conn.execute("PRAGMA journal_mode=WAL;")
     cursor = conn.cursor()
@@ -90,6 +91,8 @@ def create_admin_token():
 
 
 def valid_admin_token(token):
+    if not isinstance(token, str) or len(token) > 128:
+        return False
     try:
         issued_at, nonce, signature = token.split('.')
         age = time.time() - int(issued_at)
@@ -99,6 +102,13 @@ def valid_admin_token(token):
         return False
 
 class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except sqlite3.Error as error:
+            self.log_error('Database unavailable: %s', error)
+            self.send_json(503, {"success": False, "error": "Dữ liệu tạm thời chưa sẵn sàng, vui lòng thử lại"})
+
     def setup(self):
         self.request.settimeout(15)
         super().setup()
@@ -131,16 +141,26 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
     def send_json(self, status_code, data):
         try:
+            payload = json.dumps(data, ensure_ascii=False).encode('utf-8')
             self.send_response(status_code)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
-            self.wfile.write(json.dumps(data, ensure_ascii=False).encode('utf-8'))
+            self.wfile.write(payload)
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
             pass
 
     def do_GET(self):
         parsed_url = urlparse(self.path)
+        if parsed_url.path == '/healthz':
+            conn = get_db()
+            try:
+                conn.execute('SELECT 1 FROM daily_counters LIMIT 1').fetchone()
+            finally:
+                conn.close()
+            self.send_json(200, {"success": True})
+            return
         if parsed_url.path == '/api/queue/status':
             query_params = parse_qs(parsed_url.query)
             ticket_num_param = query_params.get('ticket_number', [None])[0]
@@ -286,6 +306,7 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 # Check and allocate under the same write lock, including retries.
                 conn.execute("BEGIN IMMEDIATE TRANSACTION;")
+                date_key = get_current_date_key()
                 if idempotency_key:
                     cursor = conn.cursor()
                     cursor.execute("SELECT * FROM tickets WHERE idempotency_key = ?", (idempotency_key,))
@@ -366,10 +387,11 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     }
                 })
 
-            except Exception as e:
+            except sqlite3.Error as e:
                 conn.rollback()
                 conn.close()
-                self.send_json(500, {"success": False, "error": str(e)})
+                self.log_error('Database write failed: %s', e)
+                self.send_json(503, {"success": False, "error": "Chưa lưu được dữ liệu, vui lòng thử lại"})
             return
 
         elif self.path == '/api/queue/complete':
@@ -435,10 +457,11 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "status": "COMPLETED",
                     "completed_at": completed_at
                 })
-            except Exception as e:
+            except sqlite3.Error as e:
                 conn.rollback()
                 conn.close()
-                self.send_json(500, {"success": False, "error": str(e)})
+                self.log_error('Database write failed: %s', e)
+                self.send_json(503, {"success": False, "error": "Chưa lưu được dữ liệu, vui lòng thử lại"})
             return
 
         elif self.path == '/api/admin/login':
@@ -497,10 +520,11 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 conn.commit()
                 conn.close()
                 self.send_json(200, {"success": True, "message": "Đã hoàn tất vé từ quyền Admin"})
-            except Exception as e:
+            except sqlite3.Error as e:
                 conn.rollback()
                 conn.close()
-                self.send_json(500, {"success": False, "error": str(e)})
+                self.log_error('Database write failed: %s', e)
+                self.send_json(503, {"success": False, "error": "Chưa lưu được dữ liệu, vui lòng thử lại"})
             return
 
         elif self.path == '/api/admin/reset':
@@ -518,15 +542,25 @@ class QueueHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 conn.commit()
                 conn.close()
                 self.send_json(200, {"success": True, "message": "Đã reset toàn bộ số thứ tự hôm nay!"})
-            except Exception as e:
+            except sqlite3.Error as e:
                 conn.rollback()
                 conn.close()
-                self.send_json(500, {"success": False, "error": str(e)})
+                self.log_error('Database write failed: %s', e)
+                self.send_json(503, {"success": False, "error": "Chưa lưu được dữ liệu, vui lòng thử lại"})
             return
 
         self.send_json(404, {"success": False, "error": "Endpoint không tồn tại"})
 
+def validate_config():
+    if os.environ.get('RENDER'):
+        if len(os.environ.get('SECRET_KEY', '')) < 32:
+            raise RuntimeError('Set SECRET_KEY to a random secret of at least 32 characters in Render Environment.')
+        if not ADMIN_USERNAME or not ADMIN_PASSWORD:
+            raise RuntimeError('Set ADMIN_USERNAME and a new ADMIN_PASSWORD in Render Environment.')
+
+
 if __name__ == '__main__':
+    validate_config()
     init_db()
     print(f"[INFO] Server QR Boc So Thu Tu dang chay tai: http://localhost:{PORT}")
     with http.server.ThreadingHTTPServer(("", PORT), QueueHTTPRequestHandler) as httpd:

@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     ticket_id VARCHAR(36) PRIMARY KEY,
     date_key VARCHAR(10) NOT NULL,
     ticket_number INTEGER NOT NULL,
-    idempotency_key VARCHAR(64) UNIQUE,
+    idempotency_key VARCHAR(128) UNIQUE,
     status VARCHAR(20) NOT NULL DEFAULT 'ISSUED', -- 'ISSUED', 'COMPLETED', 'EXPIRED'
     checksum VARCHAR(64) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

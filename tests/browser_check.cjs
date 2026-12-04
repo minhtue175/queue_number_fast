@@ -66,6 +66,9 @@ const fs = require('node:fs/promises');
         await admin.page.locator('#adminTicketList button').first().click();
         await first.page.waitForFunction(() => document.getElementById('statusBadge').textContent.includes('ĐÃ HOÀN TẤT'));
         await second.page.waitForFunction(() => !document.getElementById('btnCompleteTicket').disabled);
+        await second.page.locator('#btnCompleteTicket').click();
+        await second.page.locator('#btnConfirmModal').click();
+        await second.page.waitForFunction(() => document.getElementById('statusBadge').textContent.includes('ĐÃ HOÀN TẤT'));
 
         const retry = await customer();
         await retry.page.route('**/api/queue/issue', async route => {
@@ -105,6 +108,7 @@ const fs = require('node:fs/promises');
             await new Promise(resolve => setTimeout(resolve, 300));
             await route.continue(); concurrent--;
         });
+        await motion.page.waitForFunction(() => !statusInFlight);
         await motion.page.evaluate(() => { for (let i = 0; i < 10; i++) fetchQueueStatus(); });
         await motion.page.waitForTimeout(500);
         assert.equal(maxConcurrent, 1, 'status requests must not overlap');
@@ -122,7 +126,7 @@ const fs = require('node:fs/promises');
         await motion.page.waitForTimeout(500);
         assert(requests > beforeHidden, 'visible tab resumes polling');
         assert.deepEqual(errors, []);
-        console.log('PASS: issue, reload across timezones, FIFO, admin login/completion, lost-response retry after reload, blocked storage, reset sync, keyboard modal focus, reduced motion, no overlapping polling, hidden-tab pause/resume; no page errors.');
+        console.log('PASS: issue, reload across timezones, FIFO, customer confirmation/completion, admin login/completion, lost-response retry after reload, blocked storage, reset sync, keyboard modal focus, reduced motion, no overlapping polling, hidden-tab pause/resume; no page errors.');
     } finally {
         if (browser) await browser.close();
         if (fixture) {
