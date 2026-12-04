@@ -50,6 +50,15 @@ const fs = require('node:fs/promises');
 
         const admin = await customer();
         await admin.page.locator('#btnOpenAdminLogin').click();
+        await admin.page.waitForFunction(() => document.activeElement.id === 'adminUsernameInput');
+        assert.equal(await admin.page.evaluate(() => document.activeElement.id), 'adminUsernameInput');
+        await admin.page.keyboard.press('Shift+Tab');
+        assert.equal(await admin.page.evaluate(() => document.activeElement.id), 'btnSubmitAdminLogin');
+        await admin.page.keyboard.press('Tab');
+        assert.equal(await admin.page.evaluate(() => document.activeElement.id), 'adminUsernameInput');
+        await admin.page.keyboard.press('Escape');
+        assert.equal(await admin.page.evaluate(() => document.activeElement.id), 'btnOpenAdminLogin');
+        await admin.page.locator('#btnOpenAdminLogin').click();
         await admin.page.locator('#adminUsernameInput').fill('browser-admin');
         await admin.page.locator('#adminPasswordInput').fill('browser-test-password');
         await admin.page.locator('#btnSubmitAdminLogin').click();
@@ -85,8 +94,35 @@ const fs = require('node:fs/promises');
         await first.page.waitForFunction(() => !document.getElementById('noTicketView').classList.contains('hidden'));
         await retry.page.waitForFunction(() => !document.getElementById('noTicketView').classList.contains('hidden'));
         await first.page.screenshot({ path: 'artifacts/browser/local-after-reset.png', fullPage: true });
+
+        const motion = await customer({ reducedMotion: 'reduce' });
+        await motion.page.locator('#btnIssueTicket').click();
+        await motion.page.waitForFunction(() => document.getElementById('ticketNumberDisplay').textContent === '#001');
+        assert.equal(await motion.page.evaluate(() => canvasAnimId), null, 'reduced motion stops canvas loop');
+        let requests = 0, concurrent = 0, maxConcurrent = 0;
+        await motion.page.route('**/api/queue/status?**', async route => {
+            requests++; concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent);
+            await new Promise(resolve => setTimeout(resolve, 300));
+            await route.continue(); concurrent--;
+        });
+        await motion.page.evaluate(() => { for (let i = 0; i < 10; i++) fetchQueueStatus(); });
+        await motion.page.waitForTimeout(500);
+        assert.equal(maxConcurrent, 1, 'status requests must not overlap');
+        await motion.page.evaluate(() => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        const beforeHidden = requests;
+        await motion.page.waitForTimeout(2500);
+        assert.equal(requests, beforeHidden, 'hidden tab stops polling');
+        await motion.page.evaluate(() => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await motion.page.waitForTimeout(500);
+        assert(requests > beforeHidden, 'visible tab resumes polling');
         assert.deepEqual(errors, []);
-        console.log('PASS: issue, reload across timezones, FIFO, admin login/completion, lost-response retry after reload, blocked storage, reset sync; no page errors.');
+        console.log('PASS: issue, reload across timezones, FIFO, admin login/completion, lost-response retry after reload, blocked storage, reset sync, keyboard modal focus, reduced motion, no overlapping polling, hidden-tab pause/resume; no page errors.');
     } finally {
         if (browser) await browser.close();
         if (fixture) {

@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Nhận STT NụPTB</title>
     <link rel="icon" type="image/jpeg" href="./logo.jpg">
     <!-- Google Fonts: Nunito, Comfortaa & Quicksand -->
@@ -540,6 +540,7 @@
 
         /* Modal Overlay */
         .modal-overlay {
+            visibility: hidden;
             position: fixed;
             top: 0;
             left: 0;
@@ -554,10 +555,11 @@
             padding: 20px;
             opacity: 0;
             pointer-events: none;
-            transition: all 0.3s ease;
+            transition: opacity 0.3s ease;
         }
 
         .modal-overlay.active {
+            visibility: visible;
             opacity: 1;
             pointer-events: auto;
         }
@@ -595,6 +597,18 @@
 
         .hidden {
             display: none !important;
+        }
+
+        button { min-height: 44px; }
+        input { user-select: text; font-size: 16px !important; }
+        :focus-visible { outline: 3px solid #174b75 !important; outline-offset: 3px; }
+        .modal-box { max-height: 90dvh; overflow-y: auto; }
+        @media (max-width: 360px) {
+            .glass-card { padding: 18px; }
+            .header h1 { font-size: 1.35rem; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { animation: none !important; transition: none !important; }
         }
     </style>
 </head>
@@ -663,7 +677,7 @@
                         <div class="ticket-number" id="ticketNumberDisplay">#---</div>
 
                         <!-- Ticket Status -->
-                        <div id="statusBadge" class="status-badge status-issued">
+                        <div id="statusBadge" class="status-badge status-issued" role="status">
                             ● ĐANG CHỜ PHỤC VỤ
                         </div>
                     </div>
@@ -719,7 +733,7 @@
         </div>
 
         <div class="footer-notice">
-            🔒 Màn hình tự động chống chụp ảnh • Tự reset số theo ngày mới<br>
+            🔄 Vé cập nhật trực tiếp • Số mới theo ngày<br>
             Vui lòng giữ màn hình LIVE khi nhân viên kiểm tra lượt.
         </div>
         <div class="admin-trigger-wrap">
@@ -731,9 +745,9 @@
     </div>
 
     <!-- DOUBLE CONFIRMATION MODAL -->
-    <div id="confirmModal" class="modal-overlay">
-        <div class="modal-box">
-            <h3>Xác Nhận Hoàn Tất?</h3>
+    <div id="confirmModal" class="modal-overlay" inert>
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+            <h3 id="confirmTitle">Xác Nhận Hoàn Tất?</h3>
             <p>Bạn hoặc nhân viên có chắc chắn đã hoàn thành lượt phục vụ này? Thao tác này sẽ giải phóng vé hiện tại.
             </p>
             <div class="modal-actions">
@@ -744,28 +758,28 @@
     </div>
 
     <!-- ADMIN LOGIN MODAL -->
-    <div id="adminLoginModal" class="modal-overlay">
-        <div class="modal-box">
-            <h3>🔐 Đăng Nhập Admin</h3>
+    <div id="adminLoginModal" class="modal-overlay" inert>
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+            <h3 id="loginTitle">🔐 Đăng Nhập Admin</h3>
             <p style="font-size: 0.85rem; margin-bottom: 14px;">Vui lòng nhập tài khoản và mật khẩu quản lý.</p>
             <form id="adminLoginForm" onsubmit="event.preventDefault();">
                 <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:16px; text-align:left;">
                     <div>
-                        <label
+                        <label for="adminUsernameInput"
                             style="font-size:0.78rem; font-weight:700; color:var(--text-primary); margin-bottom:4px; display:block;">Tài
                             khoản</label>
-                        <input type="text" id="adminUsernameInput" placeholder="Tên đăng nhập" required
+                        <input type="text" id="adminUsernameInput" autocomplete="username" placeholder="Tên đăng nhập" required
                             style="width:100%; padding:10px 14px; border-radius:14px; border:1.5px solid #7dd3fc; font-family:inherit; outline:none; font-size:0.9rem; background:rgba(255,255,255,0.9);">
                     </div>
                     <div>
-                        <label
+                        <label for="adminPasswordInput"
                             style="font-size:0.78rem; font-weight:700; color:var(--text-primary); margin-bottom:4px; display:block;">Mật
                             khẩu</label>
-                        <input type="password" id="adminPasswordInput" placeholder="Mật khẩu" required
+                        <input type="password" id="adminPasswordInput" autocomplete="current-password" placeholder="Mật khẩu" required
                             style="width:100%; padding:10px 14px; border-radius:14px; border:1.5px solid #7dd3fc; font-family:inherit; outline:none; font-size:0.9rem; background:rgba(255,255,255,0.9);">
                     </div>
                 </div>
-                <div id="adminLoginError" style="color:#ef4444; font-size:0.8rem; font-weight:700; margin-bottom:12px;"
+                <div id="adminLoginError" role="alert" style="color:#ef4444; font-size:0.8rem; font-weight:700; margin-bottom:12px;"
                     class="hidden"></div>
                 <div class="modal-actions">
                     <button type="button" id="btnCloseAdminLogin" class="btn btn-secondary" style="flex:1;">Hủy
@@ -778,11 +792,11 @@
     </div>
 
     <!-- ADMIN CONTROL PANEL MODAL -->
-    <div id="adminPanelModal" class="modal-overlay">
-        <div class="modal-box" style="max-width:440px; width:95%; max-height:85vh; overflow-y:auto; padding:20px;">
+    <div id="adminPanelModal" class="modal-overlay" inert>
+        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="adminTitle" style="max-width:440px; width:95%; max-height:85vh; overflow-y:auto; padding:20px;">
             <div
                 style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1.5px dashed #7dd3fc; padding-bottom:10px;">
-                <h3 style="margin:0; font-size:1.15rem;">👑 Admin Dashboard</h3>
+                <h3 id="adminTitle" style="margin:0; font-size:1.15rem;">👑 Admin Dashboard</h3>
                 <button id="btnAdminLogout"
                     style="background:#fee2e2; border:1px solid #fca5a5; color:#ef4444; padding:5px 12px; border-radius:16px; font-weight:800; font-size:0.75rem; cursor:pointer;">Đăng
                     xuất 🚪</button>
@@ -819,7 +833,7 @@
             <!-- Quick Action Buttons -->
             <div style="display:flex; gap:8px; margin-bottom:14px;">
                 <button id="btnAdminCallNext" class="btn btn-primary" style="flex:1; padding:10px; font-size:0.85rem;">
-                    📢 Gọi Số Tiếp Theo
+                    ✓ Hoàn tất số đầu
                 </button>
                 <button id="btnAdminResetQueue" class="btn btn-secondary"
                     style="padding:10px; font-size:0.85rem; color:#ef4444; border-color:#fca5a5;">
@@ -858,6 +872,47 @@
         let completingTicket = false;
         let currentWaitingAhead = 0;
         let canvasAnimId = null;
+        let statusInFlight = false;
+        let statusTimer = null;
+        let statusFailures = 0;
+        const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+        let modalReturnFocus = null;
+
+        function openModal(modal) {
+            if (!document.querySelector('.modal-overlay.active')) modalReturnFocus = document.activeElement;
+            modal.inert = false;
+            modal.classList.add('active');
+            document.querySelector('.container').inert = true;
+            document.body.style.overflow = 'hidden';
+            requestAnimationFrame(() => {
+                if (modal.classList.contains('active')) modal.querySelector('input, button').focus();
+            });
+        }
+
+        function closeModal(modal) {
+            modal.classList.remove('active');
+            modal.inert = true;
+            if (!document.querySelector('.modal-overlay.active')) {
+                document.querySelector('.container').inert = false;
+                document.body.style.overflow = '';
+                modalReturnFocus?.focus();
+            }
+        }
+
+        document.addEventListener('keydown', event => {
+            const modal = document.querySelector('.modal-overlay.active');
+            if (!modal) return;
+            if (event.key === 'Escape') closeModal(modal);
+            if (event.key !== 'Tab') return;
+            const items = [...modal.querySelectorAll('button:not(:disabled), input:not(:disabled)')]
+                .filter(element => element.offsetParent !== null);
+            const first = items[0], last = items[items.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault(); last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault(); first.focus();
+            }
+        });
 
         // UI ELEMENTS
         const noTicketView = document.getElementById('noTicketView');
@@ -899,6 +954,9 @@
 
         // Live Queue Status Poller (Fetches waiting count ahead & ticket status)
         async function fetchQueueStatus() {
+            if (statusInFlight || document.hidden) return;
+            clearTimeout(statusTimer);
+            statusInFlight = true;
             const ticket = currentTicket;
             try {
                 const tId = ticket ? ticket.ticket_id : '';
@@ -907,6 +965,7 @@
                 });
                 const data = await response.json();
                 if (!response.ok || !data.success) throw new Error('Không tải được trạng thái');
+                statusFailures = 0;
                 if (ticket !== currentTicket) return;
                 if (connectionNotice.textContent.startsWith('Chưa cập nhật')) showNotice('');
 
@@ -935,7 +994,7 @@
                         if (ahead === 0) {
                             waitingAheadCard.classList.add('turn-now');
                             waitingAheadText.innerHTML = '🎉 ĐẾN LƯỢT BẠN PHỤC VỤ!';
-                            btnCompleteTicket.disabled = false;
+                            btnCompleteTicket.disabled = completingTicket;
                             btnCompleteTicket.style.opacity = '1';
                             btnCompleteTicket.style.cursor = 'pointer';
                         } else {
@@ -951,30 +1010,45 @@
                 // Real-time auto update for Admin panel if open
                 const adminModalEl = document.getElementById('adminPanelModal');
                 if (adminModalEl && adminModalEl.classList.contains('active') && typeof loadAdminTickets === 'function') {
-                    loadAdminTickets();
+                    await loadAdminTickets();
                 }
             } catch (e) {
                 console.error('Lỗi cập nhật trạng thái hàng chờ:', e);
+                statusFailures += 1;
                 if (ticket === currentTicket) {
                     showNotice('Chưa cập nhật được hàng chờ. Đang thử kết nối lại…');
                     btnCompleteTicket.disabled = true;
                 }
+            } finally {
+                statusInFlight = false;
+                const active = currentTicket || document.getElementById('adminPanelModal').classList.contains('active');
+                const delay = Math.min((active ? 2000 : 10000) * 2 ** Math.min(statusFailures, 4), 30000);
+                if (!document.hidden) statusTimer = setTimeout(fetchQueueStatus, delay);
             }
         }
-        setInterval(fetchQueueStatus, 2000);
 
         // Canvas Dynamic Wave Watermark (Watercolor Anti-Screenshot Animation)
+        function stopCanvasAnimation() {
+            if (canvasAnimId) cancelAnimationFrame(canvasAnimId);
+            canvasAnimId = null;
+        }
+
+        function resizeTicketCanvas() {
+            const canvas = document.getElementById('antiScreenshotCanvas');
+            canvas.width = canvas.parentElement.clientWidth;
+            canvas.height = canvas.parentElement.clientHeight;
+        }
+        window.addEventListener('resize', resizeTicketCanvas);
+
         function initAntiScreenshotCanvas() {
+            stopCanvasAnimation();
+            if (!currentTicket || document.hidden) return;
             const canvas = document.getElementById('antiScreenshotCanvas');
             if (!canvas) return;
             const ctx = canvas.getContext('2d');
 
-            function resize() {
-                canvas.width = canvas.parentElement.clientWidth;
-                canvas.height = canvas.parentElement.clientHeight;
-            }
-            resize();
-            window.addEventListener('resize', resize);
+            if (!ctx) return;
+            resizeTicketCanvas();
 
             let step = 0;
             function animate() {
@@ -998,11 +1072,18 @@
                     ctx.fillText(`VERIFIED REALTIME ${timeStr} • NO SCREENSHOT`, xOffset + 180, y);
                 }
 
-                canvasAnimId = requestAnimationFrame(animate);
+                if (!reducedMotion.matches) canvasAnimId = requestAnimationFrame(animate);
             }
-            if (canvasAnimId) cancelAnimationFrame(canvasAnimId);
             animate();
         }
+
+        document.addEventListener('visibilitychange', () => {
+            clearTimeout(statusTimer);
+            initAntiScreenshotCanvas();
+            if (!document.hidden) fetchQueueStatus();
+        });
+        reducedMotion.addEventListener('change', initAntiScreenshotCanvas);
+        window.addEventListener('online', fetchQueueStatus);
 
         // LocalStorage Management
         function loadSavedTicket() {
@@ -1046,6 +1127,7 @@
             const adminTriggerWrap = document.querySelector('.admin-trigger-wrap');
 
             if (!currentTicket) {
+                stopCanvasAnimation();
                 noTicketView.classList.remove('hidden');
                 activeTicketView.classList.add('hidden');
                 if (adminTriggerWrap) adminTriggerWrap.classList.remove('hidden');
@@ -1173,15 +1255,15 @@
                 alert(`⚠️ Chưa đến lượt bạn!\nĐang có ${currentWaitingAhead} số thứ tự trước bạn chưa hoàn thành dịch vụ.`);
                 return;
             }
-            confirmModal.classList.add('active');
+            openModal(confirmModal);
         });
 
         btnCancelModal.addEventListener('click', () => {
-            confirmModal.classList.remove('active');
+            closeModal(confirmModal);
         });
 
         btnConfirmModal.addEventListener('click', async () => {
-            confirmModal.classList.remove('active');
+            closeModal(confirmModal);
             await completeTicket();
         });
 
@@ -1209,9 +1291,22 @@
         const adminStatWaiting = document.getElementById('adminStatWaiting');
         const adminStatCompleted = document.getElementById('adminStatCompleted');
         const adminTicketList = document.getElementById('adminTicketList');
+        let adminToken = null;
+        let adminLoading = false;
+        let adminCompleting = false;
+        let adminTicketsSnapshot = null;
 
         function getAdminToken() {
-            return sessionStorage.getItem(ADMIN_TOKEN_KEY);
+            try { return sessionStorage.getItem(ADMIN_TOKEN_KEY) || adminToken; }
+            catch { return adminToken; }
+        }
+
+        function setAdminToken(token) {
+            adminToken = token;
+            try {
+                if (token) sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+                else sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+            } catch { /* Keep the session in memory if storage is blocked. */ }
         }
 
         function checkAdminStateAndOpen() {
@@ -1222,25 +1317,30 @@
                 adminLoginError.classList.add('hidden');
                 adminUsernameInput.value = '';
                 adminPasswordInput.value = '';
-                adminLoginModal.classList.add('active');
+                openModal(adminLoginModal);
             }
         }
 
         async function handleAdminLogin(e) {
             if (e) e.preventDefault();
+            const submit = document.getElementById('btnSubmitAdminLogin');
+            if (submit.disabled) return;
+            submit.disabled = true;
             const username = adminUsernameInput.value.trim();
             const password = adminPasswordInput.value;
 
             try {
                 const res = await fetch('/api/admin/login', {
                     method: 'POST',
+                    signal: AbortSignal.timeout(15000),
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username, password })
                 });
                 const data = await res.json();
                 if (data.success && data.token) {
-                    sessionStorage.setItem(ADMIN_TOKEN_KEY, data.token);
-                    adminLoginModal.classList.remove('active');
+                    setAdminToken(data.token);
+                    closeModal(adminLoginModal);
+                    adminPasswordInput.value = '';
                     openAdminPanel();
                 } else {
                     adminLoginError.textContent = data.error || 'Đăng nhập thất bại';
@@ -1250,27 +1350,34 @@
                 console.error(err);
                 adminLoginError.textContent = 'Lỗi kết nối máy chủ!';
                 adminLoginError.classList.remove('hidden');
+            } finally {
+                submit.disabled = false;
             }
         }
 
         function openAdminPanel() {
-            adminPanelModal.classList.add('active');
+            openModal(adminPanelModal);
+            adminTicketsSnapshot = null;
             loadAdminTickets();
+            fetchQueueStatus();
         }
 
         async function loadAdminTickets() {
             const token = getAdminToken();
-            if (!token) return;
+            if (!token || adminLoading) return;
+            adminLoading = true;
 
             try {
                 const res = await fetch('/api/admin/tickets', {
+                    signal: AbortSignal.timeout(15000),
                     headers: { Authorization: `Bearer ${token}` }
                 });
                 const data = await res.json();
+                if (token !== getAdminToken()) return;
                 if (!data.success) {
-                    if (data.error && (data.error.includes('hết hạn') || data.error.includes('đăng nhập'))) {
-                        sessionStorage.removeItem(ADMIN_TOKEN_KEY);
-                        adminPanelModal.classList.remove('active');
+                    if (res.status === 401) {
+                        setAdminToken(null);
+                        closeModal(adminPanelModal);
                         alert('Phiên làm việc Admin đã hết hạn.');
                     }
                     return;
@@ -1279,6 +1386,9 @@
                 adminStatTotal.textContent = data.total_tickets || 0;
                 adminStatWaiting.textContent = data.waiting_count || 0;
                 adminStatCompleted.textContent = data.completed_count || 0;
+                const snapshot = JSON.stringify(data.tickets);
+                if (snapshot === adminTicketsSnapshot) return;
+                adminTicketsSnapshot = snapshot;
 
                 adminTicketList.innerHTML = '';
                 if (!data.tickets || data.tickets.length === 0) {
@@ -1312,50 +1422,66 @@
                 });
             } catch (err) {
                 console.error(err);
+                showNotice('Không tải được danh sách Admin. Hãy thử Refresh.');
+            } finally {
+                adminLoading = false;
             }
         }
 
         async function adminCompleteTicket(ticket_id) {
             const token = getAdminToken();
-            if (!token) return;
+            if (!token || adminCompleting) return false;
+            adminCompleting = true;
             try {
                 const res = await fetch('/api/admin/complete', {
                     method: 'POST',
+                    signal: AbortSignal.timeout(15000),
                     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                     body: JSON.stringify({ ticket_id })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    loadAdminTickets();
+                    await loadAdminTickets();
                     fetchQueueStatus();
+                    return true;
                 } else {
                     alert('Lỗi: ' + (data.error || 'Không thể hoàn tất'));
                 }
             } catch (err) {
                 console.error(err);
+                alert('Không kết nối được máy chủ. Vui lòng thử lại.');
+            } finally {
+                adminCompleting = false;
             }
+            return false;
         }
 
         async function adminCallNext() {
             const token = getAdminToken();
-            if (!token) return;
+            if (!token || btnAdminCallNext.disabled) return;
+            btnAdminCallNext.disabled = true;
 
             try {
                 const res = await fetch('/api/admin/tickets', {
+                    signal: AbortSignal.timeout(15000),
                     headers: { Authorization: `Bearer ${token}` }
                 });
                 const data = await res.json();
                 if (data.success && data.tickets) {
                     const firstIssued = data.tickets.find(t => t.status === 'ISSUED');
                     if (firstIssued) {
-                        await adminCompleteTicket(firstIssued.ticket_id);
-                        alert(`📢 Đã hoàn tất & gọi lượt cho số #${String(firstIssued.ticket_number).padStart(3, '0')}!`);
+                        if (await adminCompleteTicket(firstIssued.ticket_id)) {
+                            alert(`Đã hoàn tất số #${String(firstIssued.ticket_number).padStart(3, '0')}.`);
+                        }
                     } else {
                         alert('Hiện không có số thứ tự nào đang chờ!');
                     }
                 }
             } catch (e) {
                 console.error(e);
+                alert('Không kết nối được máy chủ. Vui lòng thử lại.');
+            } finally {
+                btnAdminCallNext.disabled = false;
             }
         }
 
@@ -1370,6 +1496,7 @@
             try {
                 const res = await fetch('/api/admin/reset', {
                     method: 'POST',
+                    signal: AbortSignal.timeout(15000),
                     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                     body: JSON.stringify({})
                 });
@@ -1383,17 +1510,18 @@
                 }
             } catch (e) {
                 console.error(e);
+                alert('Không kết nối được máy chủ. Vui lòng thử lại.');
             }
         }
 
         // ADMIN EVENT LISTENERS
         btnOpenAdminLogin.addEventListener('click', checkAdminStateAndOpen);
-        btnCloseAdminLogin.addEventListener('click', () => adminLoginModal.classList.remove('active'));
+        btnCloseAdminLogin.addEventListener('click', () => closeModal(adminLoginModal));
         adminLoginForm.addEventListener('submit', handleAdminLogin);
-        btnCloseAdminPanel.addEventListener('click', () => adminPanelModal.classList.remove('active'));
+        btnCloseAdminPanel.addEventListener('click', () => closeModal(adminPanelModal));
         btnAdminLogout.addEventListener('click', () => {
-            sessionStorage.removeItem(ADMIN_TOKEN_KEY);
-            adminPanelModal.classList.remove('active');
+            setAdminToken(null);
+            closeModal(adminPanelModal);
         });
         btnRefreshAdminList.addEventListener('click', loadAdminTickets);
         btnAdminCallNext.addEventListener('click', adminCallNext);
